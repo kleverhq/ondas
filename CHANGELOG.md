@@ -3,6 +3,9 @@
 All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
+### Fixed
+
+- Open WLF recordings that contain net arrays with subelements omitted from the SDK symbol count.
 
 ## [3.0.2] - 2026-11-26
 
