@@ -4,6 +4,14 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+## [3.0.3] - 2026-11-29
+
+This hotfix supersedes 3.0.2.
+
+### Fixed
+
+- Open WLF recordings that contain net arrays with subelements omitted from the SDK symbol count.
+
 ## [3.0.2] - 2026-11-26
 
 This hotfix supersedes 3.0.1.
@@ -174,7 +182,8 @@ Initial release of Ondas, a read-only Rust library for waveform analysis.
 - Final-tick state normalization and event occurrence counts, with documented reader limits.
 - Fixture-backed conformance tests, performance benchmarks, and automated release checks.
 
-[Unreleased]: https://github.com/kleverhq/ondas/compare/v3.0.2...HEAD
+[Unreleased]: https://github.com/kleverhq/ondas/compare/v3.0.3...HEAD
+[3.0.3]: https://github.com/kleverhq/ondas/compare/v3.0.2...v3.0.3
 [3.0.2]: https://github.com/kleverhq/ondas/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/kleverhq/ondas/compare/v3.0.0...v3.0.1
 [3.0.0]: https://github.com/kleverhq/ondas/compare/v2.2.0...v3.0.0

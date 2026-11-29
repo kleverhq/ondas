@@ -297,8 +297,8 @@ static int walk(ondas_wlf *r, WlfSymbolId symbol, size_t parent, unsigned depth,
             size_t source_len = base_len ? base_len : strlen(prefix);
             int source_verilog = r->decls[index].out.verilog_name;
             WlfSymbolId child; int result = 0;
-            /* IteratorCount covers child-scope iterators, not subelements. */
-            int expected = wlfSymCountSubelements(symbol), observed = 0;
+            /* The symbol count uses a separate net-specific path. */
+            int expected = wlfTypePropInt(type, WLF_TYPE_SUBELEMENT_COUNT), observed = 0;
             while ((child = wlfIterate(elements))) {
                 ++observed;
                 const char *suffix = wlfSymPropString(child, WLF_PROP_SYMBOL_NAME);
