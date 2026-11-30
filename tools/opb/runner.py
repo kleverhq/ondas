@@ -187,7 +187,7 @@ def defer_signal(signum):
 
 
 @contextmanager
-def defer_signals():
+def defer_signals(*, deliver=True):
     global _deferring_signal, _pending_signal
     _deferring_signal = True
     try:
@@ -196,7 +196,8 @@ def defer_signals():
         _deferring_signal = False
         if _pending_signal is not None:
             pending, _pending_signal = _pending_signal, None
-            signal.raise_signal(pending)
+            if deliver:
+                signal.raise_signal(pending)
 
 
 def interrupt(signum, frame):
@@ -362,12 +363,14 @@ def replay(data, eligible, envs):
     data['verification_workers']['effective'] = effective
     data['phases']['verification'] = dict(started_at=now())
     write_run(data)
-    with tempfile.TemporaryDirectory(prefix='verify-', dir=destination) as directory:
+    specs = tempfile.TemporaryDirectory(prefix='verify-', dir=destination)
+    try:
+        directory = Path(specs.name)
         arguments = []
         for index in eligible:
             job = jobs[index]
             configuration = job['configuration']
-            spec = Path(directory) / f'{index:04d}.json'
+            spec = directory / f'{index:04d}.json'
             # Use the existing native manifest format with one job at index zero.
             spec.write_text(json.dumps(dict(directory=data['directory'], criterion=data['criterion'],
                                             jobs=[dict(input=job['input'], raw=job['raw'])]),
@@ -378,6 +381,9 @@ def replay(data, eligible, envs):
             for completed, (index, result) in enumerate(results, 1):
                 record_verification(journal, jobs[index], index, result)
                 print(f'Verify {completed}/{len(eligible)} {result["status"]} {jobs[index]["case_id"]}', flush=True)
+    finally:
+        with defer_signals():
+            specs.cleanup()
     verify_identity(data)
     data['phases']['verification']['finished_at'] = now()
 
@@ -477,7 +483,8 @@ def run(args, cases):
         data['error'] = str(error) or type(error).__name__
         print(f'error: {data["error"]}', file=sys.stderr)
     finally:
-        with defer_signals():
+        # Once final publication starts, its saved outcome determines the exit status.
+        with defer_signals(deliver=False):
             data['finished_at'] = now()
             write_run(data)
     measured = sum(j['measurement']['status'] == 'measured' for j in jobs)

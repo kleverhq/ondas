@@ -200,35 +200,84 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual((path / 'verification.jsonl').exists(), not no_verify)
                 self.assertEqual(verification_checkpoints, [] if no_verify else [['not-run'] * 2, ['passed'] * 2])
 
-    def test_replay_keeps_attempts_when_final_identity_fails(self):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d) / 'run'
-            verify_identity = runner.verify_identity
-            def build(config, directory):
-                config['binary'] = 'unused'
-                return {}
-            def check_identity(data):
-                if 'verification' in data['phases']:
-                    with patch.object(runner, 'source_identity', return_value={'changed': 'file'}):
-                        verify_identity(data)
-            attempts = [(1, dict(status='failed', error='wrong observation')),
-                        (0, dict(status='passed', records=1))]
-            expected_journal = [dict(index=index, verification=result.copy()) for index, result in attempts]
-            with patch.object(runner, 'input_ready'), patch.object(runner, 'source_identity', return_value={}), \
-                 patch.object(runner, 'build', side_effect=build), patch.object(runner, 'process'), \
-                 patch.object(runner, 'raw_files', return_value=['unused']), \
-                 patch.object(runner, 'verify_pool', return_value=(attempt for attempt in attempts)), \
-                 patch.object(runner, 'verify_identity', side_effect=check_identity), \
-                 patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
-                result = runner.run(self.args(path, backend='fst-lib', sweep=False),
-                                    [case('OPB-OPEN-001'), case('OPB-OPEN-002')])
-            self.assertEqual(result, 1)
-            saved = json.loads((path / 'run.json').read_text())
-            journal = [json.loads(line) for line in (path / 'verification.jsonl').read_text().splitlines()]
-            self.assertEqual(journal, expected_journal)
-            self.assertEqual(saved['error'], 'source/model changed during the series')
-            self.assertEqual(saved['jobs'][0]['verification']['status'], 'failed')
-            self.assertEqual(saved['jobs'][1]['verification']['error'], 'wrong observation')
+    def test_replay_continues_after_oracle_rejects_an_observation(self):
+        for identity_changed in (False, True):
+            with self.subTest(identity_changed=identity_changed), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'run'
+                verify_identity = runner.verify_identity
+                def build(config, directory):
+                    config['binary'] = 'unused'
+                    return {}
+                def check_identity(data):
+                    if identity_changed and 'verification' in data['phases']:
+                        with patch.object(runner, 'source_identity', return_value={'changed': 'file'}):
+                            verify_identity(data)
+                def process(command, env, output, timeout=None):
+                    if command[1] == 'verify':
+                        scenario = json.loads(Path(command[2]).read_text())['jobs'][0]['input']['case']['id']
+                        first = 1 if scenario == 'OPB-OPEN-001' else 0
+                        row = dict(kind='open', backend='fst-lib', first=first, last=100000000,
+                                   timescale=[1, 'femtosecond'])
+                        output.write('OPB:' + json.dumps(row) + '\nOPB:{"kind":"done"}\n')
+                with patch.object(runner, 'input_ready'), patch.object(runner, 'source_identity', return_value={}), \
+                     patch.object(runner, 'build', side_effect=build), patch.object(runner, 'process', side_effect=process), \
+                     patch.object(runner, 'raw_files', return_value=['unused']), \
+                     patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), \
+                     patch.object(runner, 'verify_identity', side_effect=check_identity), \
+                     patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
+                    result = runner.run(self.args(path, backend='fst-lib', sweep=False, verify_workers=1),
+                                        [case('OPB-OPEN-001'), case('OPB-OPEN-002')])
+                self.assertEqual(result, 1)
+                saved = json.loads((path / 'run.json').read_text())
+                journal = [json.loads(line) for line in (path / 'verification.jsonl').read_text().splitlines()]
+                self.assertEqual(len(journal), 2)
+                attempts = {row['index']: row['verification'] for row in journal}
+                self.assertEqual(attempts[0]['status'], 'failed')
+                self.assertIn('observation', attempts[0]['error'])
+                self.assertEqual(attempts[1]['status'], 'passed')
+                self.assertEqual(saved['jobs'][0]['verification'], attempts[0])
+                if identity_changed:
+                    self.assertEqual(saved['error'], 'source/model changed during the series')
+                    self.assertEqual(saved['jobs'][1]['verification']['status'], 'failed')
+                else:
+                    self.assertNotIn('error', saved)
+                    self.assertEqual(saved['jobs'][1]['verification'], attempts[1])
+
+    def test_first_signal_during_spec_cleanup_or_final_publication(self):
+        for during_cleanup in (False, True):
+            with self.subTest(during_cleanup=during_cleanup), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'run'
+                cleanup = tempfile.TemporaryDirectory.cleanup
+                write_run = runner.write_run
+                def clean(specs):
+                    directory = Path(specs.name)
+                    if during_cleanup and directory.name.startswith('verify-'):
+                        next(directory.glob('*.json')).unlink()
+                        runner.interrupt(signal.SIGINT, None)
+                    cleanup(specs)
+                def save(data):
+                    if not during_cleanup and 'finished_at' in data:
+                        runner.interrupt(signal.SIGTERM, None)
+                    write_run(data)
+                def build(config, directory):
+                    config['binary'] = 'unused'
+                    return {}
+                with patch.object(runner, 'input_ready'), patch.object(runner, 'build', side_effect=build), \
+                     patch.object(runner, 'verify_identity'), patch.object(runner, 'process'), \
+                     patch.object(runner, 'raw_files', return_value=['unused']), \
+                     patch.object(runner.oracle, 'check', return_value={}), \
+                     patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), \
+                     patch.object(tempfile.TemporaryDirectory, 'cleanup', clean), \
+                     patch.object(runner, 'write_run', side_effect=save), \
+                     patch.object(runner.signal, 'raise_signal', side_effect=lambda signum: runner.interrupt(signum, None)), \
+                     patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
+                    result = runner.run(self.args(path, backend='fst-lib', sweep=False),
+                                        [case('OPB-OPEN-001'), case('OPB-OPEN-002')])
+                self.assertEqual(result, int(during_cleanup))
+                saved = json.loads((path / 'run.json').read_text())
+                self.assertEqual(saved.get('error'), 'KeyboardInterrupt' if during_cleanup else None)
+                self.assertEqual([job['verification']['status'] for job in saved['jobs']], ['passed'] * 2)
+                self.assertFalse(list(path.glob('verify-*')))
 
     def test_interruption_after_appending_result_also_updates_job(self):
         class InterruptingJournal(io.StringIO):
