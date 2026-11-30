@@ -244,19 +244,24 @@ class RunnerTests(unittest.TestCase):
                     self.assertEqual(saved['jobs'][1]['verification'], attempts[1])
 
     def test_first_signal_during_spec_cleanup_or_final_publication(self):
-        for during_cleanup in (False, True):
-            with self.subTest(during_cleanup=during_cleanup), tempfile.TemporaryDirectory() as d:
+        for stage in ('cleanup', 'publication entry', 'publication'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as d:
                 path = Path(d) / 'run'
                 cleanup = tempfile.TemporaryDirectory.cleanup
+                defer_signals = runner.defer_signals
                 write_run = runner.write_run
                 def clean(specs):
                     directory = Path(specs.name)
-                    if during_cleanup and directory.name.startswith('verify-'):
+                    if stage == 'cleanup' and directory.name.startswith('verify-'):
                         next(directory.glob('*.json')).unlink()
                         runner.interrupt(signal.SIGINT, None)
                     cleanup(specs)
+                def defer(*, deliver=True):
+                    if stage == 'publication entry' and not deliver:
+                        runner.interrupt(signal.SIGINT, None)
+                    return defer_signals(deliver=deliver)
                 def save(data):
-                    if not during_cleanup and 'finished_at' in data:
+                    if stage == 'publication' and 'finished_at' in data:
                         runner.interrupt(signal.SIGTERM, None)
                     write_run(data)
                 def build(config, directory):
@@ -268,14 +273,16 @@ class RunnerTests(unittest.TestCase):
                      patch.object(runner.oracle, 'check', return_value={}), \
                      patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), \
                      patch.object(tempfile.TemporaryDirectory, 'cleanup', clean), \
+                     patch.object(runner, 'defer_signals', side_effect=defer), \
                      patch.object(runner, 'write_run', side_effect=save), \
                      patch.object(runner.signal, 'raise_signal', side_effect=lambda signum: runner.interrupt(signum, None)), \
                      patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
                     result = runner.run(self.args(path, backend='fst-lib', sweep=False),
                                         [case('OPB-OPEN-001'), case('OPB-OPEN-002')])
-                self.assertEqual(result, int(during_cleanup))
+                self.assertEqual(result, int(stage == 'cleanup'))
                 saved = json.loads((path / 'run.json').read_text())
-                self.assertEqual(saved.get('error'), 'KeyboardInterrupt' if during_cleanup else None)
+                self.assertIn('finished_at', saved)
+                self.assertEqual(saved.get('error'), 'KeyboardInterrupt' if stage == 'cleanup' else None)
                 self.assertEqual([job['verification']['status'] for job in saved['jobs']], ['passed'] * 2)
                 self.assertFalse(list(path.glob('verify-*')))
 

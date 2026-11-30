@@ -413,6 +413,7 @@ def verify_identity(data):
 
 
 def run(args, cases):
+    global _deferring_signal
     destination = Path(args.output or ROOT / 'target/opb-runs' / datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')).resolve()
     if destination.is_relative_to(ROOT) and destination.relative_to(ROOT).parts[0] not in ('target', 'tmp'):
         raise ValueError('outputs inside the checkout must be under ignored target/ or tmp/')
@@ -479,7 +480,10 @@ def run(args, cases):
                 jobs[i]['verification'] = dict(status='unchecked', reason='--no-verify')
         elif eligible:
             replay(data, eligible, envs)
+        # Start final publication while interruptions still go through the handler below.
+        _deferring_signal = True
     except (Exception, KeyboardInterrupt) as error:
+        _deferring_signal = True
         data['error'] = str(error) or type(error).__name__
         print(f'error: {data["error"]}', file=sys.stderr)
     finally:
@@ -487,9 +491,9 @@ def run(args, cases):
         with defer_signals(deliver=False):
             data['finished_at'] = now()
             write_run(data)
-    measured = sum(j['measurement']['status'] == 'measured' for j in jobs)
-    passed = sum(j['verification']['status'] == 'passed' for j in jobs)
-    print(f'{measured}/{len(jobs)} measured; {passed}/{len(jobs)} passed', flush=True)
+            measured = sum(j['measurement']['status'] == 'measured' for j in jobs)
+            passed = sum(j['verification']['status'] == 'passed' for j in jobs)
+            print(f'{measured}/{len(jobs)} measured; {passed}/{len(jobs)} passed', flush=True)
     return 0 if measured == len(jobs) and (args.no_verify or passed == len(jobs)) and 'error' not in data else 1
 
 
