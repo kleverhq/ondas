@@ -203,9 +203,11 @@ class ViewerTests(unittest.TestCase):
         root, data, raw = self.save('protected')
         (root / 'context.json').write_text('{}')
         (root / 'build.log').write_text('build diagnostic')
+        journal = root / 'verification.jsonl'
+        journal.write_text('{"index":0,"verification":{"status":"passed"}}\n')
         data['configurations'][0]['build_log'] = 'build.log'
         self.update(root, data)
-        evidence = [root / 'run.json', root / 'context.json', root / 'build.log', root / 'measure.log',
+        evidence = [root / 'run.json', root / 'context.json', root / 'build.log', root / 'measure.log', journal,
                     *(raw / name for name in ('sample.json', 'estimates.json', 'benchmark.json'))]
         for source in evidence:
             for kind in ('direct', 'symlink', 'hardlink'):

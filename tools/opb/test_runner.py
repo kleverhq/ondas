@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import Future
 import io
 import json
 import os
@@ -19,14 +20,12 @@ class ImmediatePool:
     """Run mocked verification synchronously to inspect the controller barrier."""
     def __init__(self, **kwargs):
         self.workers = kwargs['max_workers']
-    def __enter__(self):
-        return self
-    def __exit__(self, *args):
-        pass
     def shutdown(self, **kwargs):
         pass
-    def map(self, function, arguments):
-        return map(function, arguments)
+    def submit(self, function, argument):
+        result = Future()
+        result.set_result(function(argument))
+        return result
 
 
 class RunnerTests(unittest.TestCase):
@@ -130,9 +129,11 @@ class RunnerTests(unittest.TestCase):
                             raise subprocess.TimeoutExpired(command, timeout)
                     else:
                         self.assertEqual(command[1], 'verify')
+                        self.assertEqual(command[-1], '0')
                         self.assertIsNone(timeout)
                         saved = json.loads((path / 'run.json').read_text())
                         self.assertIn('finished_at', saved['phases']['measurement'])
+                        self.assertNotIn('finished_at', saved['phases']['verification'])
                 with patch.object(runner, 'input_ready'), patch.object(runner, 'source_identity', return_value={}), patch.object(runner, 'verify_identity'), patch.object(runner, 'build', side_effect=build), patch.object(runner, 'process', side_effect=process), patch.object(runner, 'raw_files', return_value=['unused']) as raw, patch.object(runner.oracle, 'check', return_value={}) as check, patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), patch('sys.stdout', new_callable=io.StringIO):
                     result = runner.run(self.args(path, backend='fst-lib', sweep=False, timeout=budget), [case('OPB-POINT-027'), case('OPB-POINT-028')])
                 saved = json.loads((path / 'run.json').read_text())
@@ -143,6 +144,11 @@ class RunnerTests(unittest.TestCase):
                 first, second = saved['jobs']
                 self.assertEqual(second['measurement']['status'], 'measured')
                 self.assertEqual(second['verification']['status'], 'passed')
+                journal = [json.loads(line) for line in (path / 'verification.jsonl').read_text().splitlines()]
+                self.assertEqual({row['index']: row['verification'] for row in journal},
+                                 {i: j['verification'] for i, j in enumerate(saved['jobs'])
+                                  if j['measurement']['status'] == 'measured'})
+                self.assertFalse(list(path.glob('verify-*')))
                 if budget is not None:
                     self.assertEqual(first['measurement']['status'], 'failed')
                     self.assertEqual(first['measurement']['reason'], 'timeout')
@@ -155,22 +161,33 @@ class RunnerTests(unittest.TestCase):
         for no_verify in (False, True):
             with self.subTest(no_verify=no_verify), tempfile.TemporaryDirectory() as d:
                 events = []
+                verification_checkpoints = []
+                write_run = runner.write_run
+                def save(data):
+                    if 'verification' in data['phases']:
+                        verification_checkpoints.append([job['verification']['status'] for job in data['jobs']])
+                    write_run(data)
                 def build(config, directory):
                     events.append(('ready', config['position']))
-                    config['binary'] = 'unused'
+                    config['binary'] = f'unused-{config["position"]}'
                     return {'SDK_POSITION': str(config['position'])}
                 def measure(command, env, output, timeout):
                     self.assertEqual(command[1], 'measure')
                     self.assertEqual(timeout, 600)
                     events.append(('measure', int(env['SDK_POSITION'])))
                 def verify(arguments):
-                    path, index, env = arguments
-                    saved = json.loads(Path(path).read_text())
+                    spec, index, binary, env = arguments
+                    saved = json.loads((path / 'run.json').read_text())
                     self.assertIn('finished_at', saved['phases']['measurement'])
                     self.assertTrue(all(j['measurement']['status'] == 'measured' for j in saved['jobs']))
+                    job = saved['jobs'][index]
+                    self.assertEqual(binary, f'unused-{index + 1}')
+                    self.assertEqual(json.loads(spec.read_text()),
+                                     dict(directory=saved['directory'], criterion=saved['criterion'],
+                                          jobs=[dict(input=job['input'], raw=job['raw'])]))
                     events.append(('verify', int(env['SDK_POSITION'])))
                     return index, dict(status='passed')
-                with patch.dict(os.environ, {'VERDI_HOMES': '/sdk/one /sdk/two'}), patch.object(runner, 'input_ready'), patch.object(runner, 'source_identity', return_value={}), patch.object(runner, 'verify_identity'), patch.object(runner, 'build', side_effect=build), patch.object(runner, 'process', side_effect=measure), patch.object(runner, 'raw_files', return_value=['unused']), patch.object(runner, 'verify_one', side_effect=verify), patch.object(runner, 'cpu_count', return_value=7), patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), patch('sys.stdout', new_callable=io.StringIO):
+                with patch.dict(os.environ, {'VERDI_HOMES': '/sdk/one /sdk/two'}), patch.object(runner, 'input_ready'), patch.object(runner, 'source_identity', return_value={}), patch.object(runner, 'verify_identity'), patch.object(runner, 'build', side_effect=build), patch.object(runner, 'process', side_effect=measure), patch.object(runner, 'raw_files', return_value=['unused']), patch.object(runner, 'verify_one', side_effect=verify), patch.object(runner, 'cpu_count', return_value=7), patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), patch.object(runner, 'write_run', side_effect=save), patch('sys.stdout', new_callable=io.StringIO):
                     path = Path(d) / 'run'
                     self.assertEqual(runner.run(self.args(path, no_verify=no_verify), [case('OPB-POINT-028')]), 0)
                 self.assertEqual(events[:4], [('ready', 1), ('ready', 2), ('measure', 1), ('measure', 2)])
@@ -180,6 +197,110 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(saved['measurement_timeout_seconds'], 600)
                 self.assertEqual(saved['verification_workers']['effective'], 0 if no_verify else 2)
                 self.assertEqual([j['verification']['status'] for j in saved['jobs']], ['unchecked' if no_verify else 'passed'] * 2)
+                self.assertEqual((path / 'verification.jsonl').exists(), not no_verify)
+                self.assertEqual(verification_checkpoints, [] if no_verify else [['not-run'] * 2, ['passed'] * 2])
+
+    def test_replay_continues_after_oracle_rejects_an_observation(self):
+        for identity_changed in (False, True):
+            with self.subTest(identity_changed=identity_changed), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'run'
+                verify_identity = runner.verify_identity
+                def build(config, directory):
+                    config['binary'] = 'unused'
+                    return {}
+                def check_identity(data):
+                    if identity_changed and 'verification' in data['phases']:
+                        with patch.object(runner, 'source_identity', return_value={'changed': 'file'}):
+                            verify_identity(data)
+                def process(command, env, output, timeout=None):
+                    if command[1] == 'verify':
+                        scenario = json.loads(Path(command[2]).read_text())['jobs'][0]['input']['case']['id']
+                        first = 1 if scenario == 'OPB-OPEN-001' else 0
+                        row = dict(kind='open', backend='fst-lib', first=first, last=100000000,
+                                   timescale=[1, 'femtosecond'])
+                        output.write('OPB:' + json.dumps(row) + '\nOPB:{"kind":"done"}\n')
+                with patch.object(runner, 'input_ready'), patch.object(runner, 'source_identity', return_value={}), \
+                     patch.object(runner, 'build', side_effect=build), patch.object(runner, 'process', side_effect=process), \
+                     patch.object(runner, 'raw_files', return_value=['unused']), \
+                     patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), \
+                     patch.object(runner, 'verify_identity', side_effect=check_identity), \
+                     patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
+                    result = runner.run(self.args(path, backend='fst-lib', sweep=False, verify_workers=1),
+                                        [case('OPB-OPEN-001'), case('OPB-OPEN-002')])
+                self.assertEqual(result, 1)
+                saved = json.loads((path / 'run.json').read_text())
+                journal = [json.loads(line) for line in (path / 'verification.jsonl').read_text().splitlines()]
+                self.assertEqual(len(journal), 2)
+                attempts = {row['index']: row['verification'] for row in journal}
+                self.assertEqual(attempts[0]['status'], 'failed')
+                self.assertIn('observation', attempts[0]['error'])
+                self.assertEqual(attempts[1]['status'], 'passed')
+                self.assertEqual(saved['jobs'][0]['verification'], attempts[0])
+                if identity_changed:
+                    self.assertEqual(saved['error'], 'source/model changed during the series')
+                    self.assertEqual(saved['jobs'][1]['verification']['status'], 'failed')
+                else:
+                    self.assertNotIn('error', saved)
+                    self.assertEqual(saved['jobs'][1]['verification'], attempts[1])
+
+    def test_first_signal_during_spec_cleanup_or_final_publication(self):
+        for stage in ('cleanup', 'publication entry', 'publication'):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as d:
+                path = Path(d) / 'run'
+                cleanup = tempfile.TemporaryDirectory.cleanup
+                defer_signals = runner.defer_signals
+                write_run = runner.write_run
+                def clean(specs):
+                    directory = Path(specs.name)
+                    if stage == 'cleanup' and directory.name.startswith('verify-'):
+                        next(directory.glob('*.json')).unlink()
+                        runner.interrupt(signal.SIGINT, None)
+                    cleanup(specs)
+                def defer(*, deliver=True):
+                    if stage == 'publication entry' and not deliver:
+                        runner.interrupt(signal.SIGINT, None)
+                    return defer_signals(deliver=deliver)
+                def save(data):
+                    if stage == 'publication' and 'finished_at' in data:
+                        runner.interrupt(signal.SIGTERM, None)
+                    write_run(data)
+                def build(config, directory):
+                    config['binary'] = 'unused'
+                    return {}
+                with patch.object(runner, 'input_ready'), patch.object(runner, 'build', side_effect=build), \
+                     patch.object(runner, 'verify_identity'), patch.object(runner, 'process'), \
+                     patch.object(runner, 'raw_files', return_value=['unused']), \
+                     patch.object(runner.oracle, 'check', return_value={}), \
+                     patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), \
+                     patch.object(tempfile.TemporaryDirectory, 'cleanup', clean), \
+                     patch.object(runner, 'defer_signals', side_effect=defer), \
+                     patch.object(runner, 'write_run', side_effect=save), \
+                     patch.object(runner.signal, 'raise_signal', side_effect=lambda signum: runner.interrupt(signum, None)), \
+                     patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
+                    result = runner.run(self.args(path, backend='fst-lib', sweep=False),
+                                        [case('OPB-OPEN-001'), case('OPB-OPEN-002')])
+                self.assertEqual(result, int(stage == 'cleanup'))
+                saved = json.loads((path / 'run.json').read_text())
+                self.assertIn('finished_at', saved)
+                self.assertEqual(saved.get('error'), 'KeyboardInterrupt' if stage == 'cleanup' else None)
+                self.assertEqual([job['verification']['status'] for job in saved['jobs']], ['passed'] * 2)
+                self.assertFalse(list(path.glob('verify-*')))
+
+    def test_interruption_after_appending_result_also_updates_job(self):
+        class InterruptingJournal(io.StringIO):
+            def write(self, line):
+                super().write(line)
+                runner.interrupt(signal.SIGINT, None)
+
+        journal = InterruptingJournal()
+        result = dict(status='passed')
+        job = dict(verification=dict(status='not-run'))
+        with patch.object(runner.signal, 'raise_signal', side_effect=KeyboardInterrupt) as deliver:
+            with self.assertRaises(KeyboardInterrupt):
+                runner.record_verification(journal, job, 3, result)
+        deliver.assert_called_once_with(signal.SIGINT)
+        self.assertEqual(json.loads(journal.getvalue()), dict(index=3, verification=result))
+        self.assertEqual(job['verification'], result)
 
     def test_wdb_sweep_uses_shared_sdk_setting_and_isolates_children(self):
         with tempfile.TemporaryDirectory() as d:
@@ -310,34 +431,100 @@ class RunnerTests(unittest.TestCase):
                         member.stdout.close()
 
     def test_parent_only_interrupt_reaps_native_verifier(self):
-        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryFile() as output:
-            root = Path(d)
-            child = root / 'fake-workload'
-            child.write_text('#!/usr/bin/env python3\nimport os,time\nfrom pathlib import Path\nPath(os.environ["PIDFILE"]).write_text(f"{os.getpid()} {os.getppid()}")\ntime.sleep(30)\n')
-            child.chmod(0o755)
-            path = root / 'run.json'
-            path.write_text(json.dumps(dict(jobs=[dict(configuration=0, input=dict(case=case('OPB-OPEN-002')))], configurations=[dict(binary=str(child))])))
-            env = os.environ.copy()
-            env['PIDFILE'] = str(root / 'pid')
-            code = f'from tools.opb.runner import verify_pool; import os; list(verify_pool([({str(path)!r},0,dict(os.environ))]*8,1))'
-            controller = subprocess.Popen([sys.executable, '-c', code], stdout=output, stderr=output, env=env, start_new_session=True)
-            try:
-                limit = time.monotonic() + 10
-                while not (root / 'pid').exists() and time.monotonic() < limit:
-                    if controller.poll() is not None:
-                        self.fail('controller exited before verifier started')
-                    time.sleep(0.01)
-                self.assertTrue((root / 'pid').exists(), 'verifier did not start')
-                native_pid, worker_pid = map(int, (root / 'pid').read_text().split())
-                os.kill(controller.pid, signal.SIGINT)  # Deliberately do not signal its group.
-                self.assertNotEqual(controller.wait(timeout=10), 0)
-                for pid in (native_pid, worker_pid):
-                    with self.assertRaises(ProcessLookupError):
-                        os.kill(pid, 0)
-            finally:
-                if controller.poll() is None:
-                    os.killpg(controller.pid, signal.SIGKILL)
-                    controller.wait()
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signum=signum), tempfile.TemporaryDirectory() as d, tempfile.TemporaryFile() as output:
+                root = Path(d)
+                child = root / 'fake-workload'
+                child.write_text("""#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+
+pidfile = Path(os.environ['PIDFILE'])
+job = json.loads(Path(sys.argv[2]).read_text())['jobs'][int(sys.argv[3])]
+if job['input']['case']['id'] == 'OPB-OPEN-001':
+    pidfile.write_text(f'{os.getpid()} {os.getppid()}')
+    time.sleep(30)
+else:
+    while not pidfile.exists():
+        time.sleep(0.01)
+    print('OPB:{"kind":"open","backend":"fst-lib","first":0,"last":100000000,"timescale":[1,"femtosecond"]}')
+    print('OPB:{"kind":"done"}')
+""")
+                child.chmod(0o755)
+                path = root / 'run'
+                env = dict(os.environ, PIDFILE=str(root / 'pid'))
+                code = f"""
+import os
+from pathlib import Path
+import signal
+from unittest.mock import patch
+from tools.opb import runner
+
+def build(config, directory):
+    config['binary'] = {str(child)!r}
+    return os.environ.copy()
+
+def measure(command, env, output, timeout=None):
+    raw = Path({str(path)!r}) / 'raw' / f'{{int(command[-1]):04d}}' / 'samples.json'
+    raw.parent.mkdir(parents=True)
+    raw.write_text(command[-1])
+
+write_run = runner.write_run
+def save(data):
+    if data.get('error') == 'KeyboardInterrupt':
+        signal.raise_signal({int(signum)})
+    write_run(data)
+
+shutdown = runner.concurrent.futures.ProcessPoolExecutor.shutdown
+def stop_pool(pool, *, wait=True, cancel_futures=False):
+    if not wait:
+        signal.raise_signal({int(signum)})
+    shutdown(pool, wait=wait, cancel_futures=cancel_futures)
+
+with patch.object(runner, 'input_ready'), patch.object(runner, 'build', side_effect=build), \\
+     patch.object(runner, 'process', side_effect=measure), patch.object(runner, 'verify_identity'), \\
+     patch.object(runner, 'write_run', side_effect=save), \\
+     patch.object(runner.concurrent.futures.ProcessPoolExecutor, 'shutdown', stop_pool), \\
+     patch.object(runner, 'raw_files', side_effect=lambda job, _: [job['raw'] + '/samples.json']):
+    raise SystemExit(runner.main(['run', '--backend', 'fst-lib', '--case', 'OPB-OPEN-001',
+                                  '--case', 'OPB-OPEN-002', '--verify-workers', '2', '--output', {str(path)!r}]))
+"""
+                journal = path / 'verification.jsonl'
+                controller = subprocess.Popen([sys.executable, '-c', code], stdout=output, stderr=output, env=env, start_new_session=True)
+                try:
+                    limit = time.monotonic() + 10
+                    while time.monotonic() < limit:
+                        if journal.exists() and journal.stat().st_size:
+                            break
+                        if controller.poll() is not None:
+                            output.seek(0)
+                            self.fail(output.read().decode())
+                        time.sleep(0.01)
+                    else:
+                        self.fail('late verification was not recorded')
+                    native_pid, worker_pid = map(int, (root / 'pid').read_text().split())
+                    os.kill(controller.pid, signum)  # Deliberately do not signal its group.
+                    self.assertEqual(controller.wait(timeout=10), 1)
+                    for pid in (native_pid, worker_pid):
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(pid, 0)
+                    saved = json.loads((path / 'run.json').read_text())
+                    early, late = saved['jobs']
+                    self.assertEqual(saved['error'], 'KeyboardInterrupt')
+                    self.assertNotIn('finished_at', saved['phases']['verification'])
+                    self.assertEqual(early['verification']['status'], 'not-run')
+                    self.assertEqual(late['verification']['status'], 'passed')
+                    self.assertEqual(json.loads(journal.read_text()), dict(index=1, verification=late['verification']))
+                    self.assertFalse(list(path.glob('verify-*')))
+                    self.assertFalse((path / 'run.tmp').exists())
+                    for i, job in enumerate(saved['jobs']):
+                        self.assertEqual(job['measurement']['status'], 'measured')
+                        raw = path / job['measurement']['raw_files'][0]
+                        self.assertEqual(raw.read_text(), str(i))
+                finally:
+                    if controller.poll() is None:
+                        os.killpg(controller.pid, signal.SIGKILL)
+                        controller.wait()
 
     def test_process_reaps_group_after_success_or_failed_exit(self):
         for status in (0, 1):

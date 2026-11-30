@@ -42,7 +42,7 @@ def number(value, zero=False):
 def protect_evidence(root, manifest, data, output):
     output = Path(output).resolve()
     identity = output.stat() if output.exists() else None
-    files = [manifest, root / 'context.json']
+    files = [manifest, root / 'context.json', root / 'verification.jsonl']
     relative = [c.get('build_log') for c in data['configurations']]
     for job in data['jobs']:
         for record in (job.get('measurement', {}), job.get('verification', {})):

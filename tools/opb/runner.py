@@ -1,6 +1,7 @@
 """Local OPB process orchestration. All timings finish before verification starts."""
 import argparse
 import concurrent.futures
+from contextlib import closing, contextmanager
 import datetime
 import hashlib
 import json
@@ -21,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SDK = {'fsdb-lib': 'VERDI_HOME', 'wlf-lib': 'QUESTA_HOME',
        'shm-lib': 'XCELIUM_HOME', 'vwdb-lib': 'XCELIUM_HOME', 'wdb-lib': 'XILINX_VIVADO'}
 _active_child = None
-_protecting_child = False
+_deferring_signal = False
 _pending_signal = None
 
 SETTINGS = dict(sample_size=10, warm_up_seconds=0.2, measurement_seconds=0.6,
@@ -179,10 +180,24 @@ def stop_child(child):
 
 def defer_signal(signum):
     global _pending_signal
-    if _protecting_child:
+    if _deferring_signal:
         _pending_signal = signum
         return True
     return False
+
+
+@contextmanager
+def defer_signals(*, deliver=True):
+    global _deferring_signal, _pending_signal
+    _deferring_signal = True
+    try:
+        yield
+    finally:
+        _deferring_signal = False
+        if _pending_signal is not None:
+            pending, _pending_signal = _pending_signal, None
+            if deliver:
+                signal.raise_signal(pending)
 
 
 def interrupt(signum, frame):
@@ -208,32 +223,22 @@ def verifier_init():
 
 def process(command, env, output, timeout=None):
     """Reap each process group before the next phase, including on interruption."""
-    global _active_child, _protecting_child, _pending_signal
+    global _active_child, _pending_signal
     child = None
     try:
-        _protecting_child = True
-        try:
+        with defer_signals():
             child = subprocess.Popen(command, cwd=ROOT, env=env, stdout=output,
                                      stderr=subprocess.STDOUT, start_new_session=True)
             _active_child = child
-        finally:
-            _protecting_child = False
-        if _pending_signal is not None:
-            pending, _pending_signal = _pending_signal, None
-            signal.raise_signal(pending)
         status = child.wait(timeout=timeout)
     except WorkerStopped:
         _pending_signal = signal.SIGTERM
     finally:
-        _protecting_child = True
-        try:
-            stop_child(child)
-        finally:
-            _active_child = None
-            _protecting_child = False
-        if _pending_signal is not None:
-            pending, _pending_signal = _pending_signal, None
-            signal.raise_signal(pending)
+        with defer_signals():
+            try:
+                stop_child(child)
+            finally:
+                _active_child = None
     if status:
         raise RuntimeError(f'{command[0]} exited {status}')
 
@@ -243,17 +248,20 @@ def verify_pool(arguments, workers):
     pool = concurrent.futures.ProcessPoolExecutor(max_workers=workers,
              mp_context=multiprocessing.get_context('spawn'), initializer=verifier_init)
     try:
-        yield from pool.map(verify_one, arguments)
+        futures = [pool.submit(verify_one, argument) for argument in arguments]
+        for future in concurrent.futures.as_completed(futures):
+            yield future.result()
     except BaseException:
-        pool.shutdown(wait=False, cancel_futures=True)
-        children = [child for child in multiprocessing.active_children() if child.pid not in existing]
-        for child in children:
-            child.terminate()
-        for child in children:
-            child.join(timeout=10)
-            if child.is_alive():
-                child.kill()
-                child.join()
+        with defer_signals():
+            pool.shutdown(wait=False, cancel_futures=True)
+            children = [child for child in multiprocessing.active_children() if child.pid not in existing]
+            for child in children:
+                child.terminate()
+            for child in children:
+                child.join(timeout=10)
+                if child.is_alive():
+                    child.kill()
+                    child.join()
         raise
     else:
         pool.shutdown(wait=True)
@@ -324,23 +332,60 @@ def raw_files(job, directory):
 
 
 def verify_one(arguments):
-    run_path, index, env = arguments
-    # A spawned process loads the independent model, then runs the same built workload.
-    run = json.loads(Path(run_path).read_text())
-    job = run['jobs'][index]
-    config = run['configurations'][job['configuration']]
+    spec, index, binary, env = arguments
     result = dict(started_at=now())
     start = time.monotonic()
     try:
+        job_input = json.loads(spec.read_text())['jobs'][0]['input']
         with tempfile.TemporaryFile(mode='w+') as output:
-            process([config['binary'], 'verify', run_path, str(index)], env, output)
+            process([binary, 'verify', str(spec), '0'], env, output)
             output.seek(0)
             rows = (json.loads(line[4:]) for line in output if line.startswith('OPB:'))
-            result.update(oracle.check(job['input']['case'], job['input'], rows), status='passed')
+            result.update(oracle.check(job_input['case'], job_input, rows), status='passed')
     except Exception as error:
         result.update(status='failed', error=str(error))
     result.update(finished_at=now(), wall_seconds=time.monotonic() - start)
     return index, result
+
+
+def record_verification(journal, job, index, result):
+    line = json.dumps(dict(index=index, verification=result), separators=(',', ':')) + '\n'
+    # Keep the journal and the final manifest in sync on SIGINT or SIGTERM.
+    with defer_signals():
+        journal.write(line)
+        job['verification'] = result
+
+
+def replay(data, eligible, envs):
+    destination = Path(data['directory'])
+    jobs = data['jobs']
+    effective = min(data['verification_workers']['resolved'], len(eligible))
+    data['verification_workers']['effective'] = effective
+    data['phases']['verification'] = dict(started_at=now())
+    write_run(data)
+    specs = tempfile.TemporaryDirectory(prefix='verify-', dir=destination)
+    try:
+        directory = Path(specs.name)
+        arguments = []
+        for index in eligible:
+            job = jobs[index]
+            configuration = job['configuration']
+            spec = directory / f'{index:04d}.json'
+            # Use the existing native manifest format with one job at index zero.
+            spec.write_text(json.dumps(dict(directory=data['directory'], criterion=data['criterion'],
+                                            jobs=[dict(input=job['input'], raw=job['raw'])]),
+                                       separators=(',', ':')))
+            arguments.append((spec, index, data['configurations'][configuration]['binary'], envs[configuration]))
+        with ((destination / 'verification.jsonl').open('x', buffering=1) as journal,
+              closing(verify_pool(arguments, effective)) as results):
+            for completed, (index, result) in enumerate(results, 1):
+                record_verification(journal, jobs[index], index, result)
+                print(f'Verify {completed}/{len(eligible)} {result["status"]} {jobs[index]["case_id"]}', flush=True)
+    finally:
+        with defer_signals():
+            specs.cleanup()
+    verify_identity(data)
+    data['phases']['verification']['finished_at'] = now()
 
 
 def source_identity():
@@ -368,6 +413,7 @@ def verify_identity(data):
 
 
 def run(args, cases):
+    global _deferring_signal
     destination = Path(args.output or ROOT / 'target/opb-runs' / datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')).resolve()
     if destination.is_relative_to(ROOT) and destination.relative_to(ROOT).parts[0] not in ('target', 'tmp'):
         raise ValueError('outputs inside the checkout must be under ignored target/ or tmp/')
@@ -433,26 +479,21 @@ def run(args, cases):
             for i in eligible:
                 jobs[i]['verification'] = dict(status='unchecked', reason='--no-verify')
         elif eligible:
-            effective = min(workers, len(eligible))
-            data['verification_workers']['effective'] = effective
-            data['phases']['verification'] = dict(started_at=now())
-            write_run(data)
-            arguments = [(str(destination / 'run.json'), i, envs[jobs[i]['configuration']]) for i in eligible]
-            for index, result in verify_pool(arguments, effective):
-                jobs[index]['verification'] = result
-                print(f'Verify {index + 1}/{len(jobs)} {result["status"]} {jobs[index]["case_id"]}', flush=True)
-                write_run(data)
-            verify_identity(data)
-            data['phases']['verification']['finished_at'] = now()
+            replay(data, eligible, envs)
+        # Start final publication while interruptions still go through the handler below.
+        _deferring_signal = True
     except (Exception, KeyboardInterrupt) as error:
+        _deferring_signal = True
         data['error'] = str(error) or type(error).__name__
         print(f'error: {data["error"]}', file=sys.stderr)
     finally:
-        data['finished_at'] = now()
-        write_run(data)
-    measured = sum(j['measurement']['status'] == 'measured' for j in jobs)
-    passed = sum(j['verification']['status'] == 'passed' for j in jobs)
-    print(f'{measured}/{len(jobs)} measured; {passed}/{len(jobs)} passed', flush=True)
+        # Once final publication starts, its saved outcome determines the exit status.
+        with defer_signals(deliver=False):
+            data['finished_at'] = now()
+            write_run(data)
+            measured = sum(j['measurement']['status'] == 'measured' for j in jobs)
+            passed = sum(j['verification']['status'] == 'passed' for j in jobs)
+            print(f'{measured}/{len(jobs)} measured; {passed}/{len(jobs)} passed', flush=True)
     return 0 if measured == len(jobs) and (args.no_verify or passed == len(jobs)) and 'error' not in data else 1
 
 
@@ -494,6 +535,8 @@ def main(argv=None):
         if not cases:
             raise ValueError('empty case selection')
         return run(args, cases)
+    except KeyboardInterrupt:
+        return 1
     except (ValueError, OSError) as error:
         parser.error(str(error))
 
