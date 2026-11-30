@@ -4,6 +4,14 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+### Breaking changes
+
+- VWDB character values and character arrays use the native ASCII string representation. They return `Encoding::String` and `ValueRef::String` in place of bit vectors.
+
+### Fixed
+
+- Decode the native scalar NUL escape in SHM strings.
+
 ## [3.0.3] - 2026-11-29
 
 This hotfix supersedes 3.0.2.

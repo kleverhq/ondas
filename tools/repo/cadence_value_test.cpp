@@ -1,13 +1,14 @@
-#include "shm_value.h"
+#include "cadence_value.h"
 #include <cassert>
 #include <cstdio>
 
 int main() {
-    using ondas_shm_value::decode_quoted;
+    using ondas_cadence_value::decode_quoted;
     assert(decode_quoted("\"\"").empty());
     assert(decode_quoted("\"a\\\"b\\\\c\\n\\t\"") == "a\"b\\c\n\t");
     assert(decode_quoted("\"\\\\xFF\"") == "\\xFF");
     assert(decode_quoted("\"A\\x00B\"") == std::string("A\0B", 3));
+    assert(decode_quoted("\"\\0\"") == std::string(1, '\0'));
     assert(decode_quoted("\"\\xC0\\x80\"") == std::string("\xc0\x80", 2));
     assert(decode_quoted("\"\\xF0\\x9F\\x8C\\x8A\"") == "\xf0\x9f\x8c\x8a");
     assert(decode_quoted("\"\\xffF\"") == std::string("\xff" "F", 2));
