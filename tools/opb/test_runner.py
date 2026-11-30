@@ -161,9 +161,15 @@ class RunnerTests(unittest.TestCase):
         for no_verify in (False, True):
             with self.subTest(no_verify=no_verify), tempfile.TemporaryDirectory() as d:
                 events = []
+                verification_checkpoints = []
+                write_run = runner.write_run
+                def save(data):
+                    if 'verification' in data['phases']:
+                        verification_checkpoints.append([job['verification']['status'] for job in data['jobs']])
+                    write_run(data)
                 def build(config, directory):
                     events.append(('ready', config['position']))
-                    config['binary'] = 'unused'
+                    config['binary'] = f'unused-{config["position"]}'
                     return {'SDK_POSITION': str(config['position'])}
                 def measure(command, env, output, timeout):
                     self.assertEqual(command[1], 'measure')
@@ -175,13 +181,13 @@ class RunnerTests(unittest.TestCase):
                     self.assertIn('finished_at', saved['phases']['measurement'])
                     self.assertTrue(all(j['measurement']['status'] == 'measured' for j in saved['jobs']))
                     job = saved['jobs'][index]
-                    self.assertEqual(binary, 'unused')
+                    self.assertEqual(binary, f'unused-{index + 1}')
                     self.assertEqual(json.loads(spec.read_text()),
                                      dict(directory=saved['directory'], criterion=saved['criterion'],
                                           jobs=[dict(input=job['input'], raw=job['raw'])]))
                     events.append(('verify', int(env['SDK_POSITION'])))
                     return index, dict(status='passed')
-                with patch.dict(os.environ, {'VERDI_HOMES': '/sdk/one /sdk/two'}), patch.object(runner, 'input_ready'), patch.object(runner, 'source_identity', return_value={}), patch.object(runner, 'verify_identity'), patch.object(runner, 'build', side_effect=build), patch.object(runner, 'process', side_effect=measure), patch.object(runner, 'raw_files', return_value=['unused']), patch.object(runner, 'verify_one', side_effect=verify), patch.object(runner, 'cpu_count', return_value=7), patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), patch('sys.stdout', new_callable=io.StringIO):
+                with patch.dict(os.environ, {'VERDI_HOMES': '/sdk/one /sdk/two'}), patch.object(runner, 'input_ready'), patch.object(runner, 'source_identity', return_value={}), patch.object(runner, 'verify_identity'), patch.object(runner, 'build', side_effect=build), patch.object(runner, 'process', side_effect=measure), patch.object(runner, 'raw_files', return_value=['unused']), patch.object(runner, 'verify_one', side_effect=verify), patch.object(runner, 'cpu_count', return_value=7), patch.object(runner.concurrent.futures, 'ProcessPoolExecutor', ImmediatePool), patch.object(runner, 'write_run', side_effect=save), patch('sys.stdout', new_callable=io.StringIO):
                     path = Path(d) / 'run'
                     self.assertEqual(runner.run(self.args(path, no_verify=no_verify), [case('OPB-POINT-028')]), 0)
                 self.assertEqual(events[:4], [('ready', 1), ('ready', 2), ('measure', 1), ('measure', 2)])
@@ -192,6 +198,7 @@ class RunnerTests(unittest.TestCase):
                 self.assertEqual(saved['verification_workers']['effective'], 0 if no_verify else 2)
                 self.assertEqual([j['verification']['status'] for j in saved['jobs']], ['unchecked' if no_verify else 'passed'] * 2)
                 self.assertEqual((path / 'verification.jsonl').exists(), not no_verify)
+                self.assertEqual(verification_checkpoints, [] if no_verify else [['not-run'] * 2, ['passed'] * 2])
 
     def test_replay_keeps_attempts_when_final_identity_fails(self):
         with tempfile.TemporaryDirectory() as d:
@@ -393,6 +400,7 @@ else:
                 code = f"""
 import os
 from pathlib import Path
+import signal
 from unittest.mock import patch
 from tools.opb import runner
 
@@ -405,8 +413,15 @@ def measure(command, env, output, timeout=None):
     raw.parent.mkdir(parents=True)
     raw.write_text(command[-1])
 
+write_run = runner.write_run
+def save(data):
+    if data.get('error') == 'KeyboardInterrupt':
+        signal.raise_signal({int(signum)})
+    write_run(data)
+
 with patch.object(runner, 'input_ready'), patch.object(runner, 'build', side_effect=build), \\
      patch.object(runner, 'process', side_effect=measure), patch.object(runner, 'verify_identity'), \\
+     patch.object(runner, 'write_run', side_effect=save), \\
      patch.object(runner, 'raw_files', side_effect=lambda job, _: [job['raw'] + '/samples.json']):
     raise SystemExit(runner.main(['run', '--backend', 'fst-lib', '--case', 'OPB-OPEN-001',
                                   '--case', 'OPB-OPEN-002', '--verify-workers', '2', '--output', {str(path)!r}]))
@@ -438,6 +453,7 @@ with patch.object(runner, 'input_ready'), patch.object(runner, 'build', side_eff
                     self.assertEqual(late['verification']['status'], 'passed')
                     self.assertEqual(json.loads(journal.read_text()), dict(index=1, verification=late['verification']))
                     self.assertFalse(list(path.glob('verify-*')))
+                    self.assertFalse((path / 'run.tmp').exists())
                     for i, job in enumerate(saved['jobs']):
                         self.assertEqual(job['measurement']['status'], 'measured')
                         raw = path / job['measurement']['raw_files'][0]

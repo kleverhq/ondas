@@ -1,7 +1,7 @@
 """Local OPB process orchestration. All timings finish before verification starts."""
 import argparse
 import concurrent.futures
-from contextlib import closing
+from contextlib import closing, contextmanager
 import datetime
 import hashlib
 import json
@@ -186,11 +186,17 @@ def defer_signal(signum):
     return False
 
 
-def deliver_pending_signal():
-    global _pending_signal
-    if _pending_signal is not None:
-        pending, _pending_signal = _pending_signal, None
-        signal.raise_signal(pending)
+@contextmanager
+def defer_signals():
+    global _deferring_signal, _pending_signal
+    _deferring_signal = True
+    try:
+        yield
+    finally:
+        _deferring_signal = False
+        if _pending_signal is not None:
+            pending, _pending_signal = _pending_signal, None
+            signal.raise_signal(pending)
 
 
 def interrupt(signum, frame):
@@ -216,28 +222,22 @@ def verifier_init():
 
 def process(command, env, output, timeout=None):
     """Reap each process group before the next phase, including on interruption."""
-    global _active_child, _deferring_signal, _pending_signal
+    global _active_child, _pending_signal
     child = None
     try:
-        _deferring_signal = True
-        try:
+        with defer_signals():
             child = subprocess.Popen(command, cwd=ROOT, env=env, stdout=output,
                                      stderr=subprocess.STDOUT, start_new_session=True)
             _active_child = child
-        finally:
-            _deferring_signal = False
-        deliver_pending_signal()
         status = child.wait(timeout=timeout)
     except WorkerStopped:
         _pending_signal = signal.SIGTERM
     finally:
-        _deferring_signal = True
-        try:
-            stop_child(child)
-        finally:
-            _active_child = None
-            _deferring_signal = False
-        deliver_pending_signal()
+        with defer_signals():
+            try:
+                stop_child(child)
+            finally:
+                _active_child = None
     if status:
         raise RuntimeError(f'{command[0]} exited {status}')
 
@@ -347,16 +347,11 @@ def verify_one(arguments):
 
 
 def record_verification(journal, job, index, result):
-    global _deferring_signal
     line = json.dumps(dict(index=index, verification=result), separators=(',', ':')) + '\n'
     # Keep the journal and the final manifest in sync on SIGINT or SIGTERM.
-    _deferring_signal = True
-    try:
+    with defer_signals():
         journal.write(line)
         job['verification'] = result
-    finally:
-        _deferring_signal = False
-        deliver_pending_signal()
 
 
 def replay(data, eligible, envs):
@@ -481,8 +476,9 @@ def run(args, cases):
         data['error'] = str(error) or type(error).__name__
         print(f'error: {data["error"]}', file=sys.stderr)
     finally:
-        data['finished_at'] = now()
-        write_run(data)
+        with defer_signals():
+            data['finished_at'] = now()
+            write_run(data)
     measured = sum(j['measurement']['status'] == 'measured' for j in jobs)
     passed = sum(j['verification']['status'] == 'passed' for j in jobs)
     print(f'{measured}/{len(jobs)} measured; {passed}/{len(jobs)} passed', flush=True)
@@ -527,6 +523,8 @@ def main(argv=None):
         if not cases:
             raise ValueError('empty case selection')
         return run(args, cases)
+    except KeyboardInterrupt:
+        return 1
     except (ValueError, OSError) as error:
         parser.error(str(error))
 
