@@ -251,15 +251,16 @@ def verify_pool(arguments, workers):
         for future in concurrent.futures.as_completed(futures):
             yield future.result()
     except BaseException:
-        pool.shutdown(wait=False, cancel_futures=True)
-        children = [child for child in multiprocessing.active_children() if child.pid not in existing]
-        for child in children:
-            child.terminate()
-        for child in children:
-            child.join(timeout=10)
-            if child.is_alive():
-                child.kill()
-                child.join()
+        with defer_signals():
+            pool.shutdown(wait=False, cancel_futures=True)
+            children = [child for child in multiprocessing.active_children() if child.pid not in existing]
+            for child in children:
+                child.terminate()
+            for child in children:
+                child.join(timeout=10)
+                if child.is_alive():
+                    child.kill()
+                    child.join()
         raise
     else:
         pool.shutdown(wait=True)

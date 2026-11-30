@@ -419,9 +419,16 @@ def save(data):
         signal.raise_signal({int(signum)})
     write_run(data)
 
+shutdown = runner.concurrent.futures.ProcessPoolExecutor.shutdown
+def stop_pool(pool, *, wait=True, cancel_futures=False):
+    if not wait:
+        signal.raise_signal({int(signum)})
+    shutdown(pool, wait=wait, cancel_futures=cancel_futures)
+
 with patch.object(runner, 'input_ready'), patch.object(runner, 'build', side_effect=build), \\
      patch.object(runner, 'process', side_effect=measure), patch.object(runner, 'verify_identity'), \\
      patch.object(runner, 'write_run', side_effect=save), \\
+     patch.object(runner.concurrent.futures.ProcessPoolExecutor, 'shutdown', stop_pool), \\
      patch.object(runner, 'raw_files', side_effect=lambda job, _: [job['raw'] + '/samples.json']):
     raise SystemExit(runner.main(['run', '--backend', 'fst-lib', '--case', 'OPB-OPEN-001',
                                   '--case', 'OPB-OPEN-002', '--verify-workers', '2', '--output', {str(path)!r}]))
