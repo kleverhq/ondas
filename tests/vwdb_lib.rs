@@ -197,6 +197,28 @@ fn exact_real_bits() {
 
 #[test]
 #[ignore = "requires installed VWDB fixtures"]
+fn non_ascii_string_reports_record_time() {
+    let path = fixture("vwdb/vwdb0090-late-character-values/waveform.vwdb");
+    let mut wave = ondas::open_with(path, "vwdb-lib").unwrap();
+    let signal = wave.hierarchy().signal(r#""".message"#).unwrap();
+    let error = wave
+        .sample(signal, Time::from_ticks(19_000_000))
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::NonAsciiString {
+                format: Format::Vwdb,
+                ref backend,
+                time,
+            } if backend == "vwdb-lib" && time == Time::from_ticks(15_000_000)
+        ),
+        "{error:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires installed VWDB fixtures"]
 fn gap_point_batch_query_and_scan() {
     let mut wave = gap_wave();
     let glitch = wave.hierarchy().signal("top.glitch").unwrap();

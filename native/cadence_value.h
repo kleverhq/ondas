@@ -1,15 +1,18 @@
-#ifndef ONDAS_SHM_VALUE_H
-#define ONDAS_SHM_VALUE_H
+#ifndef ONDAS_CADENCE_VALUE_H
+#define ONDAS_CADENCE_VALUE_H
 #include <cstring>
 #include <stdexcept>
 #include <string>
 
-namespace ondas_shm_value {
-// SST2 radix 5, flags 0x200: ASCII quotes and byte escapes. This is a
-// transport representation; decoded bytes still need Rust's UTF-8 check.
+namespace ondas_cadence_value {
+constexpr int string_format = 5;
+constexpr int quoted_byte_escapes = 0x200;
+
+// SHM and VWDB use this transport for quoted strings. The decoded bytes
+// still need the common ASCII check.
 inline std::string decode_quoted(const char *text) {
     auto require = [](bool ok) {
-        if (!ok) throw std::runtime_error("invalid SHM quoted string transport");
+        if (!ok) throw std::runtime_error("invalid quoted string transport");
     };
     require(text != nullptr);
     const size_t size = std::strlen(text);
@@ -26,6 +29,7 @@ inline std::string decode_quoted(const char *text) {
                 case '\\': byte = '\\'; break;
                 case 'n': byte = '\n'; break;
                 case 't': byte = '\t'; break;
+                case '0': byte = '\0'; break;
                 case 'x': {
                     require(i + 2 < size - 1);
                     auto hex = [](unsigned char digit) -> int {

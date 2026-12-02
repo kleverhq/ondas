@@ -1,5 +1,6 @@
 #include "vwdb.h"
 #include "vwdb_abi.h"
+#include "cadence_value.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -20,7 +21,7 @@ namespace {
 using namespace vwdb;
 constexpr size_t root = std::numeric_limits<size_t>::max();
 const Native success = reinterpret_cast<Native>(1);
-constexpr int missing = 0, bits = 1, real = 2, event = 4;
+constexpr int missing = 0, bits = 1, real = 2, string = 3, event = 4;
 
 class Unavailable : public std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -241,12 +242,14 @@ void import_value_type(Declaration &decl, Native type) {
     // directly. Their formatter returns labels instead of bits.
     decl.raw_enum = kind == Enum && width <= 0 && decl.raw_bits > 0 && decl.raw_bits % 8 == 0;
     if (decl.raw_enum ||
-        ((kind == Scalar || kind == Enum || kind == Vector || kind == Character) && width > 0)) {
+        ((kind == Scalar || kind == Enum || kind == Vector) && width > 0)) {
         d.encoding = bits;
         d.width = static_cast<uint32_t>(decl.raw_enum ? decl.raw_bits : width);
         import_range(decl, type);
     } else if (kind == Real && (decl.raw_bits == 32 || decl.raw_bits == 64)) {
         d.encoding = real;
+    } else if (kind == Character) {
+        d.encoding = string;
     } else if (kind == Event) {
         d.encoding = event;
     }
@@ -415,6 +418,13 @@ Payload read_value(const Declaration &decl, Native cursor) {
     if (encoding == event) {
         require(state == 2, "invalid VWDB event state");
         return {event, {}};
+    }
+    if (encoding == string) {
+        if (state == -1) return {missing, {}};
+        const char *encoded = abi().format(FormattedValue, cursor,
+            ValueFormat, ondas_cadence_value::string_format,
+            FormatOptions, ondas_cadence_value::quoted_byte_escapes, EndOptions);
+        return {string, ondas_cadence_value::decode_quoted(encoded)};
     }
     if (encoding == real || decl.raw_enum) {
         if (state == -1) return {missing, {}};

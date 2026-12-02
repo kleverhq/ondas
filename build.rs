@@ -26,7 +26,7 @@ fn shm() {
         "native/shm.cpp",
         "native/shm.h",
         "native/shm_sst2.h",
-        "native/shm_value.h",
+        "native/cadence_value.h",
         "tools/repo/shm_build.rs",
     ] {
         println!("cargo:rerun-if-changed={source}");
@@ -104,7 +104,12 @@ fn vwdb() {
     use std::{env, path};
 
     println!("cargo:rerun-if-env-changed=XCELIUM_HOME");
-    for source in ["native/vwdb.cpp", "native/vwdb.h", "native/vwdb_abi.h"] {
+    for source in [
+        "native/vwdb.cpp",
+        "native/vwdb.h",
+        "native/vwdb_abi.h",
+        "native/cadence_value.h",
+    ] {
         println!("cargo:rerun-if-changed={source}");
     }
     assert_eq!(

@@ -76,7 +76,8 @@ The `shm-lib` and `vwdb-lib` features can be enabled together.
 Pass the directory containing the native VWDB recording, such as
 `ida.db/ida.vwdb`. Its suffix can be `.shm`. A combined recording can also
 contain a separate SHM directory. Open that directory explicitly to access its
-histories, including digital histories from some SystemC recordings.
+histories, including digital histories from some SystemC recordings and
+dynamic SystemVerilog strings when the writer stores them there.
 
 ```no_run
 # #[cfg(feature = "vwdb-lib")]
@@ -88,8 +89,12 @@ let sample = wave.sample(signal, ondas::Time::from_ticks(10))?;
 # }
 ```
 
-VWDB exposes recorded bits, native enum keys, reals and events. Each declaration
-has a separate history handle. A native array container appears as a scope.
+VWDB exposes recorded bits, native enum keys, reals, ASCII strings and events.
+Character values and arrays exposed by the native string formatter produce
+strings. The formatter can omit NUL bytes in arrays. An available empty string
+is returned as `ValueRef::String("")`. A dynamic SystemVerilog string can be
+absent from the VWDB inventory. Each declaration has a separate history handle.
+A native array container appears as a scope.
 Its indexed elements occur at the container's level, so `top.u_reg[0].q`
 selects the index and `top."u_reg[0]".q` selects literal brackets. VHDL roots can
 be empty. A logical path such as `"".ready` preserves that component.

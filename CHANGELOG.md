@@ -4,6 +4,16 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-02
+
+### Breaking changes
+
+- VWDB character values and character arrays use the native ASCII string representation. They return `Encoding::String` and `ValueRef::String` in place of bit vectors.
+
+### Fixed
+
+- Decode the native scalar NUL escape in SHM strings.
+
 ## [3.0.3] - 2026-11-29
 
 This hotfix supersedes 3.0.2.
@@ -182,7 +192,8 @@ Initial release of Ondas, a read-only Rust library for waveform analysis.
 - Final-tick state normalization and event occurrence counts, with documented reader limits.
 - Fixture-backed conformance tests, performance benchmarks, and automated release checks.
 
-[Unreleased]: https://github.com/kleverhq/ondas/compare/v3.0.3...HEAD
+[Unreleased]: https://github.com/kleverhq/ondas/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/kleverhq/ondas/compare/v3.0.3...v3.1.0
 [3.0.3]: https://github.com/kleverhq/ondas/compare/v3.0.2...v3.0.3
 [3.0.2]: https://github.com/kleverhq/ondas/compare/v3.0.1...v3.0.2
 [3.0.1]: https://github.com/kleverhq/ondas/compare/v3.0.0...v3.0.1

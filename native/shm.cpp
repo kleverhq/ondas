@@ -1,6 +1,6 @@
 #include "shm.h"
 #include "shm_sst2.h"
-#include "shm_value.h"
+#include "cadence_value.h"
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
@@ -560,8 +560,10 @@ Record decode(const Declaration &declaration, Cursor &cursor, SstTime current, i
         record.data.resize(sizeof(real));
         std::memcpy(record.data.data(), &real, sizeof(real));
     } else if (d.encoding == 3) {
-        const char *encoded = da_get_sstr_pl(0x15a, cursor.handle, 0x1b3, 5, 0x204, 0x200, 0x10);
-        record.data = ondas_shm_value::decode_quoted(encoded);
+        const char *encoded = da_get_sstr_pl(0x15a, cursor.handle,
+            0x1b3, ondas_cadence_value::string_format,
+            0x204, ondas_cadence_value::quoted_byte_escapes, 0x10);
+        record.data = ondas_cadence_value::decode_quoted(encoded);
     } else if (d.encoding == 4) {
         require(state == 2, "unsupported SHM event state");
         record.occurrences = 1;

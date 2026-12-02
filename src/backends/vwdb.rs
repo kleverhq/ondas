@@ -321,6 +321,7 @@ impl Reader {
                     0 => Encoding::Unsupported,
                     1 if decl.width > 0 => Encoding::Bits { width: decl.width },
                     2 => Encoding::Real,
+                    3 => Encoding::String,
                     4 => Encoding::Event,
                     _ => return Err(error("open", "invalid VWDB value encoding")),
                 };
@@ -420,7 +421,7 @@ impl Reader {
             match point.width {
                 0 if point.changed_at == 0 => samples.push(Sample::Missing { signal }),
                 actual if actual == width && point.changed_at <= time.ticks() => {
-                    let value = decode(1, value)?.expect("bit payload").to_owned();
+                    let value = decode(1, value, time)?.expect("bit payload").to_owned();
                     samples.push(Sample::Value {
                         signal,
                         value,
@@ -544,7 +545,7 @@ impl Reader {
             }
             for (index, time, encoding, value) in batch.drain(..) {
                 let decoded = match value.as_deref() {
-                    Ok(bytes) => decode(encoding, bytes),
+                    Ok(bytes) => decode(encoding, bytes, time),
                     Err(_) => Err(value.expect_err("timed VWDB read failure")),
                 };
                 let failed = decoded.is_err();
@@ -568,7 +569,7 @@ impl Reader {
     }
 }
 
-fn decode(encoding: i32, bytes: &[u8]) -> Result<Option<ValueRef<'_>>> {
+fn decode(encoding: i32, bytes: &[u8], time: Time) -> Result<Option<ValueRef<'_>>> {
     let value = match encoding {
         0 => return Ok(None),
         1 => ValueRef::Bits(
@@ -582,6 +583,12 @@ fn decode(encoding: i32, bytes: &[u8]) -> Result<Option<ValueRef<'_>>> {
             8 => f64::from_bits(u64::from_be_bytes(bytes.try_into().unwrap())),
             _ => return Err(error("read history", "invalid VWDB real width")),
         }),
+        3 => ValueRef::String(crate::value::ascii_string(
+            bytes,
+            Format::Vwdb,
+            "vwdb-lib",
+            time,
+        )?),
         4 => ValueRef::Event { occurrences: 1 },
         _ => return Err(error("read history", "unknown VWDB value encoding")),
     };
