@@ -1,6 +1,6 @@
 [package]
 name = "ondas"
-version = "3.0.3"
+version = "3.1.0"
 edition = "2024"
 rust-version = "1.88.0"
 authors = ["esynr3z"]
