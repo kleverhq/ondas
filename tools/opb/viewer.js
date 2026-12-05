@@ -94,12 +94,13 @@ function backendSummary(row) {
 function backendFactor(ratio, showApproximateDirection = true) {
   if (ratio === 1) return "1×";
   const magnitude = relativeMagnitude(ratio);
-  if (magnitude === "1" && !showApproximateDirection) return "≈1×";
+  const approximateUnit = magnitude === relativeMagnitude(1);
+  if (approximateUnit && !showApproximateDirection) return "≈" + magnitude + "×";
   const arrow = document.createElement("span");
   arrow.className = ratio < 1 ? "backend-faster" : "backend-slower";
   arrow.textContent = ratio < 1 ? "↑" : "↓";
   const factor = document.createElement("span");
-  factor.append(arrow, (magnitude === "1" ? "≈" : "") + magnitude + "×");
+  factor.append(arrow, (approximateUnit ? "≈" : "") + magnitude + "×");
   return factor;
 }
 function factsItem(title, value) {
