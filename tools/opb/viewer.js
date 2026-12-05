@@ -86,18 +86,18 @@ function backendSummary(row) {
     .sort((a, b) => a - b);
   const count = ratios.length;
   if (!count) return null;
-  const meanLog = ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / count;
-  const geo = Math.abs(meanLog) <= Number.EPSILON ? 1 : Math.exp(meanLog);
+  const geo = Math.exp(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / count);
   const slowdown = (percentile) =>
     Math.max(1, ratios[Math.ceil(count * percentile) - 1]);
   return { geo, p80: slowdown(0.8), p95: slowdown(0.95), count };
 }
-function backendFactor(ratio) {
+function backendFactor(ratio, showApproximateDirection = true) {
   if (ratio === 1) return "1×";
+  const magnitude = relativeMagnitude(ratio);
+  if (magnitude === "1" && !showApproximateDirection) return "≈1×";
   const arrow = document.createElement("span");
   arrow.className = ratio < 1 ? "backend-faster" : "backend-slower";
   arrow.textContent = ratio < 1 ? "↑" : "↓";
-  const magnitude = relativeMagnitude(ratio);
   const factor = document.createElement("span");
   factor.append(arrow, (magnitude === "1" ? "≈" : "") + magnitude + "×");
   return factor;
@@ -566,7 +566,7 @@ function render() {
       line.className = "backend-summary";
       if (summary) {
         line.append(
-          "Geo\u00a0", backendFactor(summary.geo),
+          "Geo\u00a0", backendFactor(summary.geo, false),
           " · P80\u00a0", backendFactor(summary.p80),
           " · P95\u00a0", backendFactor(summary.p95),
         );
