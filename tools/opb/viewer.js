@@ -86,7 +86,8 @@ function backendSummary(row) {
     .sort((a, b) => a - b);
   const count = ratios.length;
   if (!count) return null;
-  const geo = Math.exp(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / count);
+  const meanLog = ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / count;
+  const geo = Math.abs(meanLog) <= Number.EPSILON ? 1 : Math.exp(meanLog);
   const slowdown = (percentile) =>
     Math.max(1, ratios[Math.ceil(count * percentile) - 1]);
   return { geo, p80: slowdown(0.8), p95: slowdown(0.95), count };
@@ -565,9 +566,9 @@ function render() {
       line.className = "backend-summary";
       if (summary) {
         line.append(
-          "Geo ", backendFactor(summary.geo),
-          " · P80 ", backendFactor(summary.p80),
-          " · P95 ", backendFactor(summary.p95),
+          "Geo\u00a0", backendFactor(summary.geo),
+          " · P80\u00a0", backendFactor(summary.p80),
+          " · P95\u00a0", backendFactor(summary.p95),
         );
         line.title = `${summary.count} of ${columns.length} visible cases`;
       } else {
