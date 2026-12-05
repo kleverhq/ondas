@@ -41,13 +41,15 @@ function time(ns) {
     "/op"
   );
 }
+function relativeMagnitude(ratio) {
+  return (ratio < 1 ? 1 / ratio : ratio).toLocaleString(undefined, {
+    maximumSignificantDigits: 3,
+  });
+}
 function relativeEffect(n) {
   if (!(n > 0) || !Number.isFinite(n)) return "—";
   if (n === 1) return "1×";
-  const magnitude = n < 1 ? 1 / n : n;
-  const text = magnitude.toLocaleString(undefined, {
-    maximumSignificantDigits: 3,
-  });
+  const text = relativeMagnitude(n);
   return text === "1" ? "≈1×" : (n < 1 ? "+" : "−") + text + "×";
 }
 function run() {
@@ -76,6 +78,30 @@ function metric(row, id, mode = $("mode").value) {
   if (c.case_hash !== b.case_hash)
     return { value: null, reason: "Case parameters / timer boundary differ" };
   return { value: c.timing.mean / b.timing.mean, reference: b.timing };
+}
+function backendSummary(row) {
+  const ratios = columns
+    .map((id) => metric(row, id, "backend").value)
+    .filter((ratio) => Number.isFinite(ratio) && ratio > 0)
+    .sort((a, b) => a - b);
+  const count = ratios.length;
+  if (!count) return null;
+  const geo = Math.exp(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / count);
+  const slowdown = (percentile) =>
+    Math.max(1, ratios[Math.ceil(count * percentile) - 1]);
+  return { geo, p80: slowdown(0.8), p95: slowdown(0.95), count };
+}
+function backendFactor(ratio, showApproximateDirection = true) {
+  if (ratio === 1) return "1×";
+  const magnitude = relativeMagnitude(ratio);
+  const approximateUnit = magnitude === relativeMagnitude(1);
+  if (approximateUnit && !showApproximateDirection) return "≈" + magnitude + "×";
+  const arrow = document.createElement("span");
+  arrow.className = ratio < 1 ? "backend-faster" : "backend-slower";
+  arrow.textContent = ratio < 1 ? "↑" : "↓";
+  const factor = document.createElement("span");
+  factor.append(arrow, (approximateUnit ? "≈" : "") + magnitude + "×");
+  return factor;
 }
 function factsItem(title, value) {
   const box = document.createElement("div"),
@@ -525,12 +551,33 @@ function render() {
   if (!columns.includes(selection.id))
     selection.id = columns[0] || D.columns[0];
   selection.r = Math.min(selection.r, rows.length - 1);
-  $("labels").replaceChildren();
-  rows.forEach((row) => {
+  const showSummary = $("mode").value === "backend";
+  const labels = $("labels");
+  labels.parentElement.classList.toggle("with-backend-summary", showSummary);
+  $("backendSummaryNote").hidden = !showSummary;
+  labels.replaceChildren();
+  rows.forEach((row, i) => {
     const label = document.createElement("div");
     label.textContent = row.label + (row.missing ? " · absent" : "");
     label.title = row.synthetic ? row.label : row.config?.sdk_home || row.backend;
-    $("labels").append(label);
+    if (showSummary && !row.missing && i !== +$("reference").value) {
+      const summary = backendSummary(row);
+      const line = document.createElement("small");
+      label.classList.add("with-backend-summary");
+      line.className = "backend-summary";
+      if (summary) {
+        line.append(
+          "Geo\u00a0", backendFactor(summary.geo, false),
+          " · P80\u00a0", backendFactor(summary.p80),
+          " · P95\u00a0", backendFactor(summary.p95),
+        );
+        line.title = `${summary.count} of ${columns.length} visible cases`;
+      } else {
+        line.textContent = "No comparable cases";
+      }
+      label.append(line);
+    }
+    labels.append(label);
   });
   const all = run().rows.flatMap((r) => Object.values(r.cells)),
     counts = {};
