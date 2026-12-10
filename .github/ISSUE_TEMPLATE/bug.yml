@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a reproducible bug in Ondas.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a reproducible bug. For feedback, ideas, or questions, use [GitHub Discussions](https://github.com/kleverhq/ondas/discussions).
+
+  - type: textarea
+    id: current-behavior
+    attributes:
+      label: Current behavior
+      description: What happens now? Include the error message or output if relevant.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: What should happen?
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Provide the smallest Rust example or the shortest steps that reproduce the bug. If a waveform is needed, attach or link to a small waveform you can share publicly.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: How does the bug affect your work?
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include the Ondas version or commit, Rust version, and operating system. If relevant, include the waveform format, reader ID (for example, vcd-native), enabled Cargo features, and the tool and version that generated the waveform.
+    validations:
+      required: true
