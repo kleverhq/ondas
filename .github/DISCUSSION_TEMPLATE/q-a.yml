@@ -1,0 +1,17 @@
+title: "[question] "
+body:
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What are you trying to understand?
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Include the Ondas version and relevant details, such as the waveform format or the API you use.
+    validations:
+      required: true
