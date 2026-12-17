@@ -13,7 +13,8 @@
 extern "C" const void *const ondas_fsdb_dependencies[2];
 // The SDK exports this byte flag without a public header declaration.
 extern "C" unsigned char sysvQuietMode;
-static_assert(sizeof(ondas_fsdb_decl) == 104 && offsetof(ondas_fsdb_decl, verilog_name) == 96,
+static_assert(sizeof(ondas_fsdb_decl) == 104 && offsetof(ondas_fsdb_decl, verilog_name) == 96 &&
+              offsetof(ondas_fsdb_decl, datatype) == 100,
               "private FSDB declaration ABI mismatch");
 
 namespace {
@@ -180,7 +181,6 @@ Datatype enumeration(const char *name, unsigned value_type, unsigned width,
 struct Declaration {
     ondas_fsdb_decl data{};
     std::string name, kind, definition;
-    // Only used inside C++: SDK data type and storage representation.
     unsigned dt = 0, bytes_per_bit = 0, enum_logic = 0;
 };
 void encoding(Declaration &d, const fsdbTreeCBDataVar &v) {
@@ -209,17 +209,26 @@ void encoding(Declaration &d, const fsdbTreeCBDataVar &v) {
         out.has_range = width > 1 || v.lbitnum != 0;
     }
 }
+// A wire and an enum can share a history. The first declaration decodes it
+// for all aliases, so each raw state must have the same meaning.
+unsigned bit_states(const Declaration &d) {
+    if (d.dt == FSDB_DT_VHDL_BOOLEAN || d.dt == FSDB_DT_VHDL_BIT || d.dt == FSDB_DT_VHDL_BIT_VECTOR)
+        return 2;
+    if (d.enum_logic == 2 || (d.dt >= FSDB_DT_VHDL_STD_ULOGIC && d.dt <= FSDB_DT_VHDL_SIGNED))
+        return 9;
+    return 4;
+}
+bool compatible(const Declaration &a, const Declaration &b) {
+    return a.data.encoding == b.data.encoding && a.data.width == b.data.width &&
+           a.bytes_per_bit == b.bytes_per_bit &&
+           (a.data.encoding == OFS_BITS ? bit_states(a) == bit_states(b) : a.dt == b.dt);
+}
 void decode_bits(const Declaration &d, const byte_T *raw, size_t size,
                  unsigned lsb, unsigned width, uint8_t *out) {
     require(size == d.data.width && raw && out, "FSDB vector width mismatch");
     require(width && uint64_t(lsb) + width <= size, "invalid FSDB bit projection");
-    const char *alphabet = "01xz";
-    size_t states = 4;
-    if (d.dt == FSDB_DT_VHDL_BOOLEAN || d.dt == FSDB_DT_VHDL_BIT || d.dt == FSDB_DT_VHDL_BIT_VECTOR) {
-        alphabet = "01"; states = 2;
-    } else if (d.enum_logic == 2 || (d.dt >= FSDB_DT_VHDL_STD_ULOGIC && d.dt <= FSDB_DT_VHDL_SIGNED)) {
-        alphabet = "ux01zwlh-"; states = 9;
-    }
+    const auto states = bit_states(d);
+    const char *alphabet = states == 9 ? "ux01zwlh-" : "01xz";
     const auto first = size - lsb - width;
     for (size_t i = 0; i < size; ++i) {
         require(raw[i] < states, "unknown FSDB logic state");
@@ -325,9 +334,7 @@ bool_T tree(fsdbTreeCBType type, void *user, void *raw) noexcept {
             auto existing = reader.variables.find(d.data.id);
             if (existing != reader.variables.end()) {
                 const auto &previous = reader.declarations[existing->second];
-                require(previous.data.encoding == d.data.encoding && previous.data.width == d.data.width &&
-                        previous.dt == d.dt && previous.bytes_per_bit == d.bytes_per_bit,
-                        "incompatible alias declarations");
+                require(compatible(previous, d), "incompatible alias declarations");
             } else reader.variables.emplace(d.data.id, reader.declarations.size());
             break;
         }
@@ -459,6 +466,7 @@ extern "C" size_t ondas_fsdb_decl_count(ondas_fsdb *reader) { return reader->dec
 extern "C" void ondas_fsdb_declaration(ondas_fsdb *reader, size_t index, ondas_fsdb_decl *out) {
     const auto &d = reader->declarations[index];
     *out = d.data;
+    out->datatype = d.dt;
     out->name = d.name.c_str(); out->kind = d.kind.c_str();
     out->definition = d.definition.empty() ? nullptr : d.definition.c_str();
     const auto type = reader->datatypes.find(d.dt);
