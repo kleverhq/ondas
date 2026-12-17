@@ -43,6 +43,7 @@ struct Declaration {
     type_name: *const c_char,
     enum_count: usize,
     verilog_name: u32,
+    datatype: u32,
 }
 #[repr(C)]
 #[derive(Default)]
@@ -434,6 +435,7 @@ impl Reader {
                             d.direction,
                             range.map(|r| (r.msb(), r.lsb())),
                             d.is_constant,
+                            d.datatype,
                             index,
                         )) {
                             continue;
@@ -828,6 +830,7 @@ mod tests {
     fn fsdb_private_declaration_layout() {
         assert_eq!(std::mem::size_of::<Declaration>(), 104);
         assert_eq!(std::mem::offset_of!(Declaration, verilog_name), 96);
+        assert_eq!(std::mem::offset_of!(Declaration, datatype), 100);
     }
     #[test]
     fn real_storage_preserves_binary_values() {
