@@ -4,6 +4,12 @@ All notable changes follow [Keep a Changelog](https://keepachangelog.com/en/1.1.
 
 ## [Unreleased]
 
+## [3.1.1] - 2026-12-17
+
+### Fixed
+
+- Open FSDB recordings where wire and enum declarations share the same bit history. Each declaration keeps its own type information.
+
 ## [3.1.0] - 2026-12-02
 
 ### Breaking changes
@@ -192,7 +198,8 @@ Initial release of Ondas, a read-only Rust library for waveform analysis.
 - Final-tick state normalization and event occurrence counts, with documented reader limits.
 - Fixture-backed conformance tests, performance benchmarks, and automated release checks.
 
-[Unreleased]: https://github.com/kleverhq/ondas/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/kleverhq/ondas/compare/v3.1.1...HEAD
+[3.1.1]: https://github.com/kleverhq/ondas/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/kleverhq/ondas/compare/v3.0.3...v3.1.0
 [3.0.3]: https://github.com/kleverhq/ondas/compare/v3.0.2...v3.0.3
 [3.0.2]: https://github.com/kleverhq/ondas/compare/v3.0.1...v3.0.2
