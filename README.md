@@ -6,9 +6,8 @@ A read-only Rust library for waveform analysis across VCD, FST, GHW, FSDB, SHM, 
 
 ## Usage
 
-```toml
-[dependencies]
-ondas = "=3.0.0"
+```bash
+cargo add ondas
 ```
 
 Public contracts and runnable examples live in Rustdoc under `src/`. See the [released API reference](https://docs.rs/ondas) for the published crate. `waveform-model.md` explains the reasons for the common model.
@@ -21,9 +20,8 @@ The versioned Rustdoc has examples for [opening and reader limits](https://docs.
 
 No Cargo features are enabled by default. VCD, FST and GHW are built in, also with `default-features = false`. Native readers use optional Cargo features with the same names as their reader IDs. They need a local SDK at build time and runtime.
 
-```toml
-[dependencies]
-ondas = { version = "=3.0.0", features = ["fsdb-lib"] }
+```bash
+cargo add ondas --features fsdb-lib
 ```
 
 ## Readers
